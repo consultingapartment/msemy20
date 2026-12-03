@@ -348,9 +348,11 @@ def sp_days(c, x, y, w, h, ctx):
 
 def sp_facts(c, x, y, w, h, ctx):
     hh = 50
-    cp = ctx["compare"]
     tiles = ctx["facts"]
-    need = hh + 8 + (len(tiles) // 2 + len(tiles) % 2) * 92 + 24 + 100
+    lines = c.wrap(ctx["big_text"], 14, w - 52, True)
+    big_h = 14 + 20 * len(lines) + 12 + 22
+    grid_h = (len(tiles) // 2 + len(tiles) % 2) * 92
+    need = hh + 8 + grid_h + 10 + big_h + 16
     if c.dry:
         return need
     card(c, x, y, w, h, "Индекстэй харьцуулбал", None, dot=(22, 163, 74))
@@ -363,9 +365,8 @@ def sp_facts(c, x, y, w, h, ctx):
         c.text(tx + iw / 2, ty + 16, cap, 12.5, True, TXT, "mm", maxw=iw - 10)
         c.text(tx + iw / 2, ty + 44, val, 24, True, col or BLUE, "mm", maxw=iw - 10)
         c.text(tx + iw / 2, ty + 68, sub, 12, False, MUTED, "mm", maxw=iw - 10)
-    ty = yy + (len(tiles) // 2 + len(tiles) % 2) * 92 + 10
-    lines = c.wrap(ctx["big_text"], 14, w - 52, True)
-    c.rect(x + 18, ty, w - 36, 14 + 20 * len(lines) + 12 + 22, fill=AMBER_BG, r=10)
+    ty = yy + grid_h + 10
+    c.rect(x + 18, ty, w - 36, big_h, fill=AMBER_BG, r=10)
     c.text(x + 30, ty + 16, "Хамгийн том хэлцэл", 13.5, True, AMBER, "lm")
     for i, ln in enumerate(lines):
         c.text(x + 30, ty + 40 + i * 20, ln, 14, True, TXT, "lm")

@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import ssl
 import sys
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -28,7 +29,8 @@ import render_extra as RX
 from render_image import AMBER, BLUE, GREEN, RED
 
 POS, NEG = (61, 220, 132), (255, 120, 120)          # харанхуй дэвсгэр дээрх өнгө
-NEWS_API = os.environ.get("NEWS_API", "http://api.marketinfo.mn/api/news/get/")
+SSL_CTX = ssl._create_unverified_context()
+NEWS_API = os.environ.get("NEWS_API", "https://api.marketinfo.mn/api/news/get/")
 SP_COOLDOWN = 3                                      # сүүлийн хэдэн долоо хоногт онцолсон компанийг дахин сонгохгүй
 
 
@@ -127,6 +129,8 @@ def build_spotlight():
     cand = score[(s["Хэлцэл"] >= 20) & ~s.index.isin(recent)]
     if cand.empty:
         cand = score[s["Хэлцэл"] >= 5]
+    if cand.empty:
+        cand = score
     sym = cand.idxmax()
 
     names = load_names()
@@ -158,8 +162,9 @@ def build_spotlight():
         markers.append(dict(i=breaks[k] + bin5(r.dt), price=float(r.px), val=float(r.val),
                             text=f"{A.SHORT_WD[r.dt.weekday()]} {r.dt:%H:%M} · {A.sm(r.val)}" + (" ★" if r.huge else "")))
     # өдөр бүр
-    dayvals, days_tbl, pc = [], [], (prev or {}).get(sym, {}).get("close") if prev is None else None
-    pc = A.prev_closes([d for d in days if d < week[0]]).get(sym, {}).get("close") if [d for d in days if d < week[0]] else None
+    dayvals, days_tbl = [], []
+    before_week = [d for d in days if d < week[0]]
+    pc = A.prev_closes(before_week).get(sym, {}).get("close") if before_week else None
     for d in week:
         gd, ga = g[g["day"] == d], g_all[g_all["day"] == d]
         core_v, huge_v = float(gd["val"].sum()), float(ga[ga["huge"]]["val"].sum())
@@ -276,14 +281,17 @@ def tiles_color(v):
 
 def t_vwap(W):
     best = None
-    for (sym, day), g in W["df"].groupby(["sym", "day"]):
-        if len(g) < 30:
-            continue
-        g = g.sort_values(["dt", "id"])
-        vw, last = g["val"].sum() / g["qty"].sum(), float(g["px"].iloc[-1])
-        gap = (last / vw - 1) * 100
-        if best is None or abs(gap) > abs(best[0]):
-            best = (gap, sym, day, vw, last, g)
+    for min_n in (30, 1):
+        for (sym, day), g in W["df"].groupby(["sym", "day"]):
+            if len(g) < min_n or g["qty"].sum() <= 0:
+                continue
+            g = g.sort_values(["dt", "id"])
+            vw, last = g["val"].sum() / g["qty"].sum(), float(g["px"].iloc[-1])
+            gap = (last / vw - 1) * 100
+            if best is None or abs(gap) > abs(best[0]):
+                best = (gap, sym, day, vw, last, g)
+        if best is not None:
+            break
     gap, sym, day, vw, last, g = best
     return dict(
         title="VWAP — жигнэсэн дундаж ханш",
@@ -419,10 +427,14 @@ def t_huge(W):
         dd_all = W["df_all"][W["df_all"]["day"] == d]
         dd_core = A.core_of(dd_all)
         prev_d = A.prev_closes([x for x in W["days"] if x < d])
-        s_all, s_core = A.summarize(dd_all, prev_d or None), A.summarize(dd_core, prev_d or None)
         idx = lambda s_: (s_["Өөрчлөлт (%)"].mean(), (s_["Өөрчлөлт (%)"] * s_["Эргэлт (₮)"]).sum() / s_["Эргэлт (₮)"].sum())
+        s_all = A.summarize(dd_all, prev_d or None)
         eq1, vw1 = idx(s_all)
-        eq0, vw0 = idx(s_core)
+        if not dd_core.empty:
+            s_core = A.summarize(dd_core, prev_d or None)
+            eq0, vw0 = idx(s_core)
+        else:
+            eq0, vw0 = 0.0, 0.0
         tot, core_t = float(dd_all["val"].sum()), float(dd_core["val"].sum())
         items = [("Өдрийн нийт арилжаа", tot, AMBER, A.mn(tot)), ("Онцгойгүй (ердийн)", core_t, (42, 120, 214), A.mn(core_t)),
                  ("Онцгой хэлцэл", tot - core_t, AMBER, A.mn(tot - core_t))]
@@ -529,7 +541,7 @@ def fetch_news(pages=3):
     out = []
     for p in range(1, pages + 1):
         req = urllib.request.Request(NEWS_API + str(p), headers={"User-Agent": "Mozilla/5.0 MSE-news"})
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=30, context=SSL_CTX) as r:
             data = json.loads(r.read().decode("utf-8"))
         res = data.get("results") if isinstance(data, dict) else data
         if not res:
@@ -774,8 +786,9 @@ def month_end_closes(asof):
             continue
         ks = sorted(me)
         y, m = ks[0]
+        end_ym = min(ks[-1], (asof.year, asof.month))          # сүүлийн мэдэгдэж буй сараас цааш 0% болгож сунгахгүй
         filled, last = {}, None
-        while (y, m) <= (asof.year, asof.month):                # хоосон сарыг өмнөх хаалтаар дүүргэнэ
+        while (y, m) <= end_ym:                                # дундын хэлцэлгүй сарыг өмнөх хаалтаар дүүргэнэ
             last = me.get((y, m), last)
             filled[(y, m)] = last
             m += 1
@@ -788,8 +801,9 @@ def month_end_closes(asof):
 def build_periods(kind, asof=None):
     import history_mse as H
     if not asof:
-        if os.environ.get("ASOF"):
-            asof = date.fromisoformat(os.environ["ASOF"])
+        asof_env = (os.environ.get("ASOF") or os.environ.get("WEEK_OF") or "").strip()
+        if asof_env:
+            asof = date.fromisoformat(asof_env)
         else:
             days = A.all_days()
             asof = date.fromisoformat(days[-1]) if days else date.today()
@@ -861,7 +875,9 @@ def build_periods(kind, asof=None):
     counts = [(sum(1 for r in rows if r["vals"][i] is not None and r["vals"][i] > 0), sum(1 for r in rows if r["vals"][i] is not None and r["vals"][i] < 0)) for i in range(n)] + \
              [(sum(1 for v in tv if v > 0), sum(1 for v in tv if v < 0))]
     last_vals = [(r["key"], r["vals"][-1]) for r in rows if r["vals"][-1] is not None]
-    best, worst = max(last_vals, key=lambda t: t[1]), min(last_vals, key=lambda t: t[1])
+    best = max(last_vals, key=lambda t: t[1]) if last_vals else None
+    worst = min(last_vals, key=lambda t: t[1]) if last_vals else None
+    avg_last_txt = f"{avg[-1]:+.1f}%" if avg[-1] is not None else "—"
     plabel = periods[-1][0] + ("*" if partial else "")
     notes = ["Хаалт = МХБ-ийн албан ёсны хаалтын ханш (open.mse.mn); сүүлийн өдрүүд манай хэлцлийн өгөгдлөөс. Өөрчлөлт = үеийн эцсийн хаалт ÷ өмнөх үеийн эцсийн хаалт − 1."
              + (" * = үе дуусаагүй (сүүлийн мэдэгдэж буй хаалтаар)." if partial else ""),
@@ -870,12 +886,13 @@ def build_periods(kind, asof=None):
         notes.append("⚠ Өдрийн өөрчлөлт 40%-иас их тохиолдолтой компани (тохируулга хийгээгүй байж болзошгүй): " + ", ".join(sorted(k for k in flags if k in {r['key'] for r in rows})))
     ctx = dict(title=title, card_title=card_title, subtitle=sub, range=f"{periods[0][0]} → {plabel}", cols=[p[0] for p in periods],
                partial_last=partial, total_label=total_label, rows=rows, avg=avg, avg_total=avg_total, counts=counts, cap=cap, notes=notes,
-               kpis=[(f"{avg[-1]:+.1f}%" if avg[-1] is not None else "—", f"{plabel}: дундаж (тэнцүү жин)", POS if (avg[-1] or 0) >= 0 else NEG),
+               kpis=[(avg_last_txt, f"{plabel}: дундаж (тэнцүү жин)", POS if (avg[-1] or 0) >= 0 else NEG),
                      (str(counts[n - 1][0]), f"өссөн ({plabel})", POS), (str(counts[n - 1][1]), f"унасан ({plabel})", NEG),
-                     (f"{best[0]} {best[1]:+.1f}%", "хамгийн их өссөн", POS), (f"{worst[0]} {worst[1]:+.1f}%", "хамгийн их унасан", NEG)])
-    cap_txt = ", ".join(f"{k} {v:+.1f}%" for k, v in sorted(last_vals, key=lambda t: -t[1])[:3])
-    low_txt = ", ".join(f"{k} {v:+.1f}%" for k, v in sorted(last_vals, key=lambda t: t[1])[:3])
-    caption = f"📊 {title} ({ctx['range']})\n{plabel}: дундаж {avg[-1]:+.1f}% · өссөн {counts[n - 1][0]} · унасан {counts[n - 1][1]}\nТэргүүлэгч: {cap_txt}\nХоцрогч: {low_txt}\n{A.DISCLAIMER_SHORT}"
+                     (f"{best[0]} {best[1]:+.1f}%" if best else "—", "хамгийн их өссөн", POS if best else None),
+                     (f"{worst[0]} {worst[1]:+.1f}%" if worst else "—", "хамгийн их унасан", NEG if worst else None)])
+    cap_txt = ", ".join(f"{k} {v:+.1f}%" for k, v in sorted(last_vals, key=lambda t: -t[1])[:3]) or "—"
+    low_txt = ", ".join(f"{k} {v:+.1f}%" for k, v in sorted(last_vals, key=lambda t: t[1])[:3]) or "—"
+    caption = f"📊 {title} ({ctx['range']})\n{plabel}: дундаж {avg_last_txt} · өссөн {counts[n - 1][0]} · унасан {counts[n - 1][1]}\nТэргүүлэгч: {cap_txt}\nХоцрогч: {low_txt}\n{A.DISCLAIMER_SHORT}"
     text = caption + "\n\n" + "\n".join(f"{r['key']}: " + " ".join("—" if v is None else f"{v:+.1f}%" for v in r["vals"]) for r in rows)
     return label, ctx, caption, text
 

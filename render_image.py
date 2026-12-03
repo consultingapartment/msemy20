@@ -311,7 +311,7 @@ def card_prices(c, x, y, w, h, ctx):
     pr = ctx["prices"]
     half = (len(pr) + 1) // 2
     foot = "Дундаж = 7 хоногийн нийт арилжааны жигнэсэн дундаж ханш · Хаалт = сүүлийн өдрийн жигнэсэн дундаж · Өөрчлөлт = өмнөх хаалттай харьцуулсан · Муж = (дээд / доод − 1)"
-    need = hh + 40 + 10 * 32 + 14 + 38 + 8
+    need = hh + 40 + half * 32 + 14 + 38 + 8
     if c.dry:
         return need
     card(c, x, y, w, h, "7 хоногийн жигнэсэн дундаж → хаалт", sub, dot=(22, 163, 74))
@@ -319,7 +319,7 @@ def card_prices(c, x, y, w, h, ctx):
     yb = table(c, tx, y + hh, cols, _price_rows(ctx, pr[:half], A, 1), row_h=32, head_h=40, fs=15)
     table(c, tx + sum(cw for _, cw, _ in cols) + 24, y + hh, cols, _price_rows(ctx, pr[half:], A, half + 1), row_h=32, head_h=40, fs=15)
     for i, ln in enumerate(c.wrap(foot, 12, w - 36)):
-        c.text(x + 18, y + hh + 40 + 10 * 32 + 22 + i * 16, ln, 12, False, MUTED, "lm")
+        c.text(x + 18, y + hh + 40 + half * 32 + 22 + i * 16, ln, 12, False, MUTED, "lm")
     return need
 
 
@@ -379,7 +379,7 @@ def card_biggest(c, x, y, w, h, ctx):
     half = (len(bg) + 1) // 2
     legend = "×N = нэг секундэд нэг компанийн N хэлцлийг нэгтгэсэн (нэг том захиалга байж болзошгүй) · SI = Sell Imbalance"
     has_star = any(r["huge"] for r in bg)
-    need = hh + 40 + 10 * 32 + 14 + 40 + (18 if has_star else 0)
+    need = hh + 40 + half * 32 + 14 + 40 + (18 if has_star else 0)
     if c.dry:
         return need
     card(c, x, y, w, h, "Компани бүрийн хамгийн том хэлцэл", sub, dot=(245, 158, 11))
@@ -388,9 +388,9 @@ def card_biggest(c, x, y, w, h, ctx):
     table(c, tx + sum(cw for _, cw, _ in cols) + 24, y + hh, cols, _biggest_rows(ctx, bg[half:], half + 1), row_h=32, head_h=40, fs=15)
     lines = c.wrap(legend, 12, w - 36)
     for i, ln in enumerate(lines):
-        c.text(x + 18, y + hh + 40 + 10 * 32 + 20 + i * 16, ln, 12, False, MUTED, "lm")
+        c.text(x + 18, y + hh + 40 + half * 32 + 20 + i * 16, ln, 12, False, MUTED, "lm")
     if has_star:
-        ys = y + hh + 40 + 10 * 32 + 20 + len(lines) * 16
+        ys = y + hh + 40 + half * 32 + 20 + len(lines) * 16
         c.star(x + 24, ys, 6.5, (245, 158, 11))
         c.text(x + 36, ys, "= онцгой том хэлцэл", 12, False, MUTED, "lm")
     return need

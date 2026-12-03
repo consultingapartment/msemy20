@@ -187,10 +187,9 @@ def parse_history(html):
     bars, header = {}, None
     for r in parse_rows(html):
         cells = r["cells"]
-        if parse_date(cells[0]) is None:
-            m = map_columns(cells)
-            if "date" in m and "close" in m:
-                header = m
+        m = map_columns(cells)
+        if "date" in m and "close" in m:
+            header = m
             continue
         if not header or len(cells) <= max(header.values()):
             continue
@@ -207,6 +206,8 @@ def parse_history(html):
 
 def parse_latest(html, today=None):
     """Нэр | утга хэлбэрийн 2 баганатай хүснэгтээс сүүлийн арилжааны өдрийн ханшийг задлана (нөөц арга)."""
+    if isinstance(today, str):
+        today = date.fromisoformat(today)
     today = today or date.today()
     info, day = {}, None
     for r in parse_rows(html):

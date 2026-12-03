@@ -4,7 +4,6 @@
 Файл бүр: "ALL" хуудас (бүх компани) + компани бүрийн тусдаа хуудас.
 Дахин ажиллуулбал хэлцлийн ID-аар давхардлыг арилгаж нэгтгэнэ.
 """
-#!/usr/bin/env python3
 import json
 import os
 import re
@@ -105,15 +104,19 @@ def to_row(r):
 def read_existing(path):
     if not path.exists():
         return {}
-    ws = load_workbook(path, read_only=True)["ALL"]
-    rows = {}
-    for i, r in enumerate(ws.iter_rows(values_only=True)):
-        if i == 0 or r[6] is None:
-            continue
-        row = list(r[:7])
-        row[1] = short_sym(row[1])
-        rows[r[6]] = row
-    return rows
+    wb = load_workbook(path, read_only=True)
+    try:
+        ws = wb["ALL"]
+        rows = {}
+        for i, r in enumerate(ws.iter_rows(values_only=True)):
+            if i == 0 or r[6] is None:
+                continue
+            row = list(r[:7])
+            row[1] = short_sym(row[1])
+            rows[r[6]] = row
+        return rows
+    finally:
+        wb.close()
 
 
 def fill(ws, rows):

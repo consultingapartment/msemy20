@@ -33,12 +33,19 @@ LIMIT = 4096      # Telegram-ийн нэг мессежийн дээд урт
 CAPTION = 1024    # зургийн тайлбарын дээд урт
 
 
+def u16_len(s):
+    return len(s.encode("utf-16-le")) // 2
+
+
 def fit(text, limit=LIMIT):
-    """Тайланг хэсэглэхгүй, нэг мессеж болгоно. Хэтэрвэл сүүлчийн бүтэн догол мөрөөр таслана."""
-    if len(text) <= limit:
+    """Тайланг хэсэглэхгүй, нэг мессеж болгоно (UTF-16 уртаар). Хэтэрвэл сүүлчийн бүтэн догол мөрөөр таслана."""
+    if u16_len(text) <= limit:
         return text
-    cut = text.rfind("\n\n", 0, limit - 3)
-    return text[: cut if cut > 0 else limit - 3].rstrip() + "\n…"
+    hi = len(text)
+    while hi > 0 and u16_len(text[:hi]) > limit - 2:
+        hi -= max(1, (u16_len(text[:hi]) - (limit - 2)) // 2)
+    cut = text.rfind("\n\n", 0, hi)
+    return text[: cut if cut > 0 else hi].rstrip() + "\n…"
 
 
 def call(url, data, files=None):
@@ -57,7 +64,10 @@ def call(url, data, files=None):
     else:
         req = urllib.request.Request(url, data=urllib.parse.urlencode(data).encode())
     with urllib.request.urlopen(req, timeout=120) as r:
-        return json.loads(r.read().decode())
+        res = json.loads(r.read().decode())
+    if not res.get("ok"):
+        raise RuntimeError(f"Telegram API ok=false: {res}")
+    return res
 
 
 def main():
@@ -108,8 +118,8 @@ def main():
             done = True
         except urllib.error.HTTPError as e:
             print("Зураг илгээж чадсангүй:", e.code, e.read().decode("utf-8", "replace"), "→ текстээр илгээнэ")
-        except (urllib.error.URLError, OSError) as e:
-            print("Зураг илгээх холболтын алдаа:", type(e).__name__, "→ текстээр илгээнэ")
+        except (urllib.error.URLError, OSError, RuntimeError) as e:
+            print("Зураг илгээх холболтын алдаа:", type(e).__name__, e, "→ текстээр илгээнэ")
     if not done:
         try:
             call(api + "/sendMessage", {"chat_id": chat, "text": fit(text), "disable_web_page_preview": "true"})
@@ -117,8 +127,8 @@ def main():
             done = True
         except urllib.error.HTTPError as e:
             print("Telegram алдаа:", e.code, e.read().decode("utf-8", "replace"))  # токеныг хэвлэхгүй
-        except (urllib.error.URLError, OSError) as e:
-            print("Telegram холболтын алдаа:", type(e).__name__)
+        except (urllib.error.URLError, OSError, RuntimeError) as e:
+            print("Telegram холболтын алдаа:", type(e).__name__, e)
     if not done:
         return 1
 

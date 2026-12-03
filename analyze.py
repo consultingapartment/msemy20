@@ -109,7 +109,7 @@ def official_close(g):
 def day_stats(d):
     """Өмнөх өдрийн суурь: хаалт = тэр өдрийн нийт хэлцлийн жигнэсэн дундаж ханш."""
     return {sym: {"close": round(g["val"].sum() / g["qty"].sum(), 2)}
-            for sym, g in core_of(load_day(d)).groupby("sym")}
+            for sym, g in core_of(load_day(d)).groupby("sym") if g["qty"].sum() > 0}
 
 
 def prev_closes(before, n=5):
@@ -570,7 +570,7 @@ def daily_text(day, df_all, core, s, liq=None, prev=None):
     tag = "; онцгой хэлцэлгүй" if hg else ""
     head = [f"📊 МХБ {day} ({wd(day)}) · {len(df_all):,} хэлцэл · {mn(total_all)}"
             + (f" (онцгойгүй {len(core):,} хэлцэл · {mn(total)})" if hg else "") + f" · {len(s)} компани"]
-    if prev:
+    if prev and prev[1] > 0:
         pday, pval, pdeals = prev
         head.append(f"Өмнөх өдөртэй ({pday[5:]}) харьцуулахад арилжааны дүн {pct((total / pval - 1) * 100)} "
                     f"({mn(pval)} → {mn(total)}), хэлцэл {pdeals:,} → {len(core):,}" + (" (онцгойгүй)" if hg else ""))
@@ -793,10 +793,11 @@ def prev_for_week(days, monday):
         return None
     prev = prev_closes(before)                       # өмнөх хаалт (өмнөх өдрүүдийн хамгийн сүүлийнх)
     pw = [d for d in before if date.fromisoformat(d) >= monday - timedelta(days=7)]
-    if pw:                                           # өмнөх VWAP: өмнөх 7 хоногийн нийт арилжаанаас
-        pdf = pd.concat([load_day(d) for d in pw], ignore_index=True)
+    if pw:                                           # өмнөх VWAP: өмнөх 7 хоногийн ердийн арилжаанаас
+        pdf = pd.concat([core_of(load_day(d)) for d in pw], ignore_index=True)
         for sym, g in pdf.groupby("sym"):
-            prev.setdefault(sym, {})["vwap"] = g["val"].sum() / g["qty"].sum()
+            if g["qty"].sum() > 0:
+                prev.setdefault(sym, {})["vwap"] = g["val"].sum() / g["qty"].sum()
     return prev
 
 
@@ -823,8 +824,14 @@ def run_weekly(arg=None):
     dval = grp["val"].sum().unstack("day").fillna(0.0)
     rng = grp["px"].agg(["max", "min"])
     rng["r"] = (rng["max"] / rng["min"] - 1) * 100
-    ffilled = dclose.ffill(axis=1)
-    ret = (ffilled / ffilled.shift(1, axis=1) - 1) * 100
+
+    # өдөр бүрийн индекс, өгөөж, дараалсан өсөлт/уналт, хамаарал (хаалт = өдрийн жигнэсэн дундаж ханш)
+    g_val, g_qty = grp["val"].sum(), grp["qty"].sum()
+    dvw, dv = (g_val / g_qty).unstack("day"), g_val.unstack("day").fillna(0.0)
+    prevc = pd.Series({k: v["close"] for k, v in (prev or {}).items() if v.get("close")}, dtype=float).reindex(dvw.index)
+    rch = dvw.div(dvw.ffill(axis=1).shift(1, axis=1)) - 1
+    rch[dvw.columns[0]] = dvw[dvw.columns[0]] / prevc - 1
+    ret = rch * 100
 
     s["Арилжсан өдөр"] = s["Symbol"].map(dclose.notna().sum(axis=1)).astype(int)
     s["Өдрийн дундаж эргэлт (₮)"] = s["Эргэлт (₮)"] / len(week)
@@ -838,32 +845,6 @@ def run_weekly(arg=None):
     mkt = mkt.rename(columns={"day": "Огноо", "deals": "Хэлцэл", "qty": "Ширхэг", "val": "Эргэлт (₮)"})[
         ["Огноо", "Гараг", "Хэлцэл", "Ширхэг", "Эргэлт (₮)", "Өмнөх өдрөөс (%)"]]
 
-    turn = dval.copy()
-    turn["Нийт"] = turn.sum(axis=1)
-    turn = turn.sort_values("Нийт", ascending=False).rename_axis(index="Symbol", columns=None).reset_index()
-    close_tbl = dclose.rename_axis(index="Symbol", columns=None).reset_index()
-
-    sheets = {"Тойм": s, "Зах зээл өдрөөр": mkt, "Эргэлт өдрөөр": turn, "Өдрийн сүүлийн хэлцэл": close_tbl}
-    if len(week) >= 4:  # 3+ өдрийн өгөөж байж хамаарал утга агуулна
-        corr = ret.T.corr(min_periods=3).round(2).rename_axis(index="Symbol", columns=None).reset_index()
-        sheets["Хамаарал"] = corr
-    if df_all["huge"].any():
-        sheets = {"Тойм": sheets["Тойм"], "Онцгой том хэлцэл": huge_table(df_all),
-                  "Тойм (онцгой хэлцэлтэй)": summarize(df_all, prev), **{k: v for k, v in sheets.items() if k != "Тойм"}}
-    sheets.update({"Том хэлцэл (компаниар)": biggest_table(df_all), "Том хэлцэл": block_table(df_all), "Үнийн үсрэлт": jump_table(df),
-                   "Цагаар": hourly(df), "Нөхцөлтэй хэлцэл": condition_table(df_all), "Тайлбар": definitions()})
-
-    iso = monday.isocalendar()
-    label = f"{iso.year}-W{iso.week:02d}"
-    prev_days = [d for d in days if monday - timedelta(days=7) <= date.fromisoformat(d) < monday]
-    prev_avg = sum(core_of(load_day(d))["val"].sum() for d in prev_days) / len(prev_days) if prev_days else None
-
-    # өдөр бүрийн индекс, дараалсан өсөлт/уналт, хамаарал (хаалт = өдрийн жигнэсэн дундаж ханш)
-    g_val, g_qty = df.groupby(["sym", "day"])["val"].sum(), df.groupby(["sym", "day"])["qty"].sum()
-    dvw, dv = (g_val / g_qty).unstack("day"), g_val.unstack("day").fillna(0.0)
-    prevc = pd.Series({k: v["close"] for k, v in (prev or {}).items() if v.get("close")}, dtype=float).reindex(dvw.index)
-    rch = dvw.div(dvw.ffill(axis=1).shift(1, axis=1)) - 1
-    rch[dvw.columns[0]] = dvw[dvw.columns[0]] / prevc - 1
     rows_ = []
     for d_ in dvw.columns:
         c_, m_ = rch[d_], rch[d_].notna()
@@ -876,14 +857,34 @@ def run_weekly(arg=None):
     mkt["Нийт дүн, онцгойтой (₮)"] = mkt["Огноо"].map(df_all.groupby("day")["val"].sum())
     mkt["МХБ-н 20 тэнцүү (%)"] = days_tbl["eq"].values
     mkt["МХБ-н 20 жигнэсэн (%)"] = days_tbl["vw"].values
+
     n_ret = int(rch.notna().any(axis=0).sum())
     updays = {k: (int((rch.loc[k] > 0).sum()), int(rch.loc[k].notna().sum())) for k in rch.index}
-    corr_pairs = None
+    cm, corr_pairs = None, None
     if n_ret >= 4:  # 3 цэгээр корреляци үргэлж ±1 гарах тул 4+ өдрийн өгөөж шаардана
         cm = rch.T.corr(min_periods=4)
         cp = [(a_, b_, cm.loc[a_, b_]) for i_, a_ in enumerate(cm.index) for b_ in cm.index[i_ + 1:] if pd.notna(cm.loc[a_, b_])]
         corr_pairs = pd.DataFrame(cp, columns=["a", "b", "r"]).sort_values("r", ascending=False).reset_index(drop=True)
     wk = {"days": days_tbl, "n_ret": n_ret, "updays": updays, "corr": corr_pairs}
+
+    turn = dval.copy()
+    turn["Нийт"] = turn.sum(axis=1)
+    turn = turn.sort_values("Нийт", ascending=False).rename_axis(index="Symbol", columns=None).reset_index()
+    close_tbl = dclose.rename_axis(index="Symbol", columns=None).reset_index()
+
+    sheets = {"Тойм": s, "Зах зээл өдрөөр": mkt, "Эргэлт өдрөөр": turn, "Өдрийн сүүлийн хэлцэл": close_tbl}
+    if cm is not None:
+        sheets["Хамаарал"] = cm.round(2).rename_axis(index="Symbol", columns=None).reset_index()
+    if df_all["huge"].any():
+        sheets = {"Тойм": sheets["Тойм"], "Онцгой том хэлцэл": huge_table(df_all),
+                  "Тойм (онцгой хэлцэлтэй)": summarize(df_all, prev), **{k: v for k, v in sheets.items() if k != "Тойм"}}
+    sheets.update({"Том хэлцэл (компаниар)": biggest_table(df_all), "Том хэлцэл": block_table(df_all), "Үнийн үсрэлт": jump_table(df),
+                   "Цагаар": hourly(df), "Нөхцөлтэй хэлцэл": condition_table(df_all), "Тайлбар": definitions()})
+
+    iso = monday.isocalendar()
+    label = f"{iso.year}-W{iso.week:02d}"
+    prev_days = [d for d in days if monday - timedelta(days=7) <= date.fromisoformat(d) < monday]
+    prev_avg = sum(core_of(load_day(d))["val"].sum() for d in prev_days) / len(prev_days) if prev_days else None
 
     liq = None
     if prev_days:
@@ -943,11 +944,11 @@ def run_weekly_auto():
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "daily"
-    arg = sys.argv[2] if len(sys.argv) > 2 else None
+    arg = sys.argv[2].strip() if len(sys.argv) > 2 and sys.argv[2].strip() else None
     if mode == "daily":
         sys.exit(run_daily(arg))
     if mode == "weekly":
-        sys.exit(run_weekly(arg))
+        sys.exit(run_weekly(arg or os.environ.get("WEEK_OF", "").strip() or None))
     if mode == "weekly-auto":
         sys.exit(run_weekly_auto())
     print(__doc__)
