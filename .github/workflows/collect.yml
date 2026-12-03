@@ -2,12 +2,16 @@ name: Collect and analyze MSE deals
 
 on:
   schedule:
-    # Даваа–Баасан 13:30 (Улаанбаатар, UTC+8): хэлцэл цуглуулж, өдрийн тайлан гаргана
+    # Даваа–Баасан 13:30, 15:00, 17:00, 20:00 (Улаанбаатар, UTC+8):
+    # API дээр тухайн өдрийн хэлцэл орсон даруйд татаж тайлан илгээнэ; үүссэний дараах цагуудыг автоматаар алгасна
     - cron: "30 5 * * 1-5"
-    # Баасан 14:00 (Улаанбаатар): Даваа–Баасан гарагийн 7 хоногийн тайлан, Долоо хоногийн компани, Мэдээ ба зах зээлийн хариу
-    - cron: "0 6 * * 5"
-    # Лхагва 14:00 (Улаанбаатар): Арилжааны нэр томьёоны карт (сүүлийн 5 арилжааны өдрийн бодит жишээгээр)
-    - cron: "0 6 * * 3"
+    - cron: "0 7 * * 1-5"
+    - cron: "0 9 * * 1-5"
+    - cron: "0 12 * * 1-5"
+    # Баасан 20:30 (Улаанбаатар): Даваа–Баасан гарагийн 7 хоногийн тайлан, Долоо хоногийн компани, Мэдээ ба зах зээлийн хариу
+    - cron: "30 12 * * 5"
+    # Лхагва 20:30 (Улаанбаатар): Арилжааны нэр томьёоны карт
+    - cron: "30 12 * * 3"
   workflow_dispatch:
     inputs:
       weekly:
@@ -35,7 +39,6 @@ on:
 permissions:
   contents: write
 
-# Хоёр ажил зэрэг ажиллаж commit мөргөлдөхөөс сэргийлнэ
 concurrency:
   group: mse-report
   cancel-in-progress: false
@@ -52,58 +55,94 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install openpyxl pandas pillow
 
-      - name: 0. Горим сонгох (өдөр, 7 хоног, нэр томьёо эсвэл гараар нэмэлт)
+      - name: 0. Горим ба өнөөдрийн төлөв сонгох
         id: mode
         run: |
-          if [ "${{ github.event.schedule }}" = "0 6 * * 5" ] || [ "${{ inputs.weekly }}" = "true" ]; then
-            echo "mode=weekly" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "0 6 * * 3" ]; then
-            echo "mode=term" >> "$GITHUB_OUTPUT"
+          TODAY_UB=$(TZ=Asia/Ulaanbaatar date +%F)
+          echo "today=$TODAY_UB" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event.schedule }}" = "30 12 * * 5" ] || [ "${{ inputs.weekly }}" = "true" ]; then
+            MODE="weekly"
+          elif [ "${{ github.event.schedule }}" = "30 12 * * 3" ]; then
+            MODE="term"
           elif [ -n "${{ inputs.extra }}" ] && [ "${{ inputs.extra }}" != "none" ]; then
-            echo "mode=extra" >> "$GITHUB_OUTPUT"
+            MODE="extra"
           else
-            echo "mode=daily" >> "$GITHUB_OUTPUT"
+            MODE="daily"
+          fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$MODE" = "daily" ] && [ -f "reports/daily_${TODAY_UB}.txt" ]; then
+            echo "already_done=true" >> "$GITHUB_OUTPUT"
+            echo "Өнөөдрийн ($TODAY_UB) өдрийн тайлан аль хэдийн гарсан тул энэ давтан шалгалтыг алгасав."
+          else
+            echo "already_done=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Зурагт хэрэгтэй фонт суулгах (өдрийн горимоос бусад)
-        if: steps.mode.outputs.mode != 'daily'
-        run: sudo apt-get install -y --no-install-recommends fonts-liberation fonts-dejavu-core
+      - uses: actions/setup-python@v5
+        if: steps.mode.outputs.already_done != 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Python сангууд суулгах
+        if: steps.mode.outputs.already_done != 'true'
+        run: pip install -r requirements.txt
 
       - name: 1. Хэлцэл цуглуулах
+        if: steps.mode.outputs.already_done != 'true'
         run: python collect_deals.py
 
+      - name: 1.1 Өнөөдрийн хэлцэл орсон эсэхийг шалгах
+        id: check_today
+        if: steps.mode.outputs.mode == 'daily' && steps.mode.outputs.already_done != 'true'
+        run: |
+          TODAY="${{ steps.mode.outputs.today }}"
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "target=" >> "$GITHUB_OUTPUT"
+          elif [ -f "data/deals_${TODAY}.xlsx" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "target=$TODAY" >> "$GITHUB_OUTPUT"
+            echo "Өнөөдрийн ($TODAY) хэлцэл амжилттай татагдлаа."
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "target=" >> "$GITHUB_OUTPUT"
+            echo "Өнөөдрийн ($TODAY) хэлцэл API дээр хараахан ороогүй тул дараагийн хуваарьт дахин шалгана."
+          fi
+
+      - name: Зурагт хэрэгтэй фонт суулгах
+        if: steps.mode.outputs.already_done != 'true' && (steps.mode.outputs.mode != 'daily' || steps.check_today.outputs.ready == 'true')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-liberation fonts-dejavu-core
+
       - name: 2. Өдрийн шинжилгээ
-        if: always() && steps.mode.outputs.mode == 'daily'
-        run: python analyze.py daily
+        if: steps.mode.outputs.mode == 'daily' && steps.check_today.outputs.ready == 'true'
+        run: python analyze.py daily ${{ steps.check_today.outputs.target }}
 
       - name: 3. Өдрийн тайланг Telegram руу илгээх
-        if: always() && steps.mode.outputs.mode == 'daily'
+        if: steps.mode.outputs.mode == 'daily' && steps.check_today.outputs.ready == 'true'
         continue-on-error: true
         run: python send_telegram.py reports/latest_daily.txt
 
       - name: 3.1 Хурлын тов шалгах (2–4 сард өдөр бүр; шинэ хурал гарвал Telegram-аар мэдэгдэнэ)
-        if: always() && steps.mode.outputs.mode == 'daily'
+        if: steps.mode.outputs.mode == 'daily' && steps.check_today.outputs.ready == 'true'
         continue-on-error: true
         run: python agm_watch.py
 
       - name: 3.3 Түүхэн хаалтын ханш шинэчлэх (open.mse.mn; эхний таталтын дараа л ажиллана)
-        if: always() && steps.mode.outputs.mode == 'daily'
+        if: steps.mode.outputs.mode == 'daily' && steps.check_today.outputs.ready == 'true'
         continue-on-error: true
         run: |
           if [ -f data/history/security_ids.json ]; then python history_mse.py update; else echo "security_ids.json алга — алгасав"; fi
 
       - name: 3.2 Мэдээ татах (өдөр бүр data/news.json-д хуримтлуулна)
-        if: always() && steps.mode.outputs.mode == 'daily'
+        if: steps.mode.outputs.mode == 'daily' && steps.check_today.outputs.ready == 'true'
         continue-on-error: true
         run: python extras.py news-collect
 
       - name: 3.4 Сар, улирал, жилийн ханшийн хөдөлгөөн (шинэ сар эхлэхэд сүүлд дууссан үеийг нэг удаа илгээнэ)
-        if: always() && steps.mode.outputs.mode == 'daily'
+        if: steps.mode.outputs.mode == 'daily' && steps.check_today.outputs.ready == 'true'
         continue-on-error: true
         run: |
           python extras.py periods-auto
@@ -113,13 +152,13 @@ jobs:
             fi
           done
 
-      - name: 4. 7 хоногийн шинжилгээ ба Telegram (зөвхөн Баасан 14:00 эсвэл гараар)
+      - name: 4. 7 хоногийн шинжилгээ ба Telegram (зөвхөн Баасан 20:30 эсвэл гараар)
         if: always() && steps.mode.outputs.mode == 'weekly'
         run: |
           if [ "${{ github.event_name }}" = "schedule" ]; then
             python analyze.py weekly-auto
           else
-            python analyze.py weekly
+            python analyze.py weekly ${{ inputs.week_of }}
           fi
           python send_telegram.py reports/latest_weekly.txt --photo reports/latest_weekly.png --caption reports/latest_weekly_caption.txt || true
 
@@ -173,11 +212,14 @@ jobs:
           python send_telegram.py reports/latest_alltime.txt --photo reports/latest_alltime.png --caption reports/latest_alltime_caption.txt
 
       - name: 5. Үр дүнг хадгалах (commit)
-        if: always()
+        if: always() && steps.mode.outputs.already_done != 'true'
         run: |
           mkdir -p data reports
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data reports
-          git diff --cached --quiet || git commit -m "MSE deals & reports $(date -u +%F)"
-          git push
+          if ! git diff --cached --quiet; then
+            git commit -m "MSE deals & reports $(TZ=Asia/Ulaanbaatar date +%F)"
+            git pull --rebase origin main
+            git push
+          fi
