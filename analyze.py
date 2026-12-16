@@ -751,6 +751,10 @@ def run_daily(arg=None):
     if df_all.empty:
         print("Хэлцэл алга.")
         return 1
+    partial = not day_complete(day)
+    if partial and not os.environ.get("ALLOW_PARTIAL"):
+        print(f"{day} өдрийн арилжаа дуусаагүй (сүүлийн хэлцэл {df_all['dt'].max():%H:%M:%S}) — тайлан гаргахгүй.")
+        return 3
     core = core_of(df_all)
     if core.empty:
         core = df_all
@@ -781,8 +785,11 @@ def run_daily(arg=None):
                   "Хөрвөх чадварын өөрчлөлт": liq_table(liq[0], liq[1]), "Тайлбар": sheets["Тайлбар"]}
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     save_book(REPORT_DIR / f"daily_{day}.xlsx", sheets)
-    write_text(REPORT_DIR / f"daily_{day}.txt", "latest_daily.txt", daily_text(day, df_all, core, s, liq, prev_info))
-    print(f"Өдрийн шинжилгээ бэлэн: {REPORT_DIR}/daily_{day}.xlsx")
+    text = daily_text(day, df_all, core, s, liq, prev_info)
+    if partial:
+        text = f"⚠️ ТҮР тайлан — арилжаа дуусаагүй (сүүлийн хэлцэл {df_all['dt'].max():%H:%M:%S}). Эцсийн тайлан арилжаа дууссаны дараа гарна.\n" + text
+    write_text(REPORT_DIR / f"daily_{day}.txt", "latest_daily.txt", text)
+    print(f"Өдрийн шинжилгээ бэлэн: {REPORT_DIR}/daily_{day}.xlsx" + (" (ТҮР)" if partial else ""))
     return 0
 
 
@@ -920,10 +927,62 @@ def run_weekly(arg=None):
     return 0
 
 
+def ub_now():
+    if os.environ.get("NOW_UB"):  # туршилтад: "YYYY-MM-DD HH:MM"
+        return datetime.fromisoformat(os.environ["NOW_UB"])
+    return (datetime.now(timezone.utc) + timedelta(hours=8)).replace(tzinfo=None)  # Улаанбаатар UTC+8
+
+
 def ub_today():
     if os.environ.get("TODAY"):  # туршилтад
         return date.fromisoformat(os.environ["TODAY"])
-    return (datetime.now(timezone.utc) + timedelta(hours=8)).date()  # Улаанбаатар UTC+8
+    return ub_now().date()
+
+
+# ---------------------------------------------------------------- өдрийн тайлангийн бүрэн байдал
+def day_complete(day):
+    """Арилжаа дууссан эсэх. Өнгөрсөн өдөр үргэлж дууссан; өнөөдөр бол COMPLETE_FROM (анхдагч 13:15)-ээс хойш.
+    (Өмнө нь энэ шалгалт огт байгаагүй тул арилжааны дундуур гарсан хагас өдрийн тайлан түгжигддэг байсан.)"""
+    today = ub_today()
+    d = date.fromisoformat(day)
+    if d < today:
+        return True
+    if d > today:
+        return False
+    hh, mm = os.environ.get("COMPLETE_FROM", "13:15").split(":")
+    return ub_now().time() >= datetime.strptime(f"{hh}:{mm}", "%H:%M").time()
+
+
+def report_deal_count(day):
+    """Хадгалагдсан өдрийн тайлангийн толгойд бичигдсэн хэлцлийн тоо (тайлан байхгүй бол None)."""
+    p = REPORT_DIR / f"daily_{day}.txt"
+    if not p.exists():
+        return None
+    m = re.search(r"📊 МХБ \d{4}-\d{2}-\d{2} .*?· ([\d,]+) хэлцэл", p.read_text(encoding="utf-8"))
+    return int(m.group(1).replace(",", "")) if m else None
+
+
+def report_is_provisional(day):
+    """Хадгалагдсан тайлан ТҮР (арилжаа дуусаагүй үед гарсан) гэж тэмдэглэгдсэн эсэх."""
+    p = REPORT_DIR / f"daily_{day}.txt"
+    return p.exists() and "⚠️ ТҮР тайлан" in p.read_text(encoding="utf-8")
+
+
+def pending_days(window=None):
+    """Эцсийн тайлан гаргах ёстой өдрүүд: арилжаа нь дууссан бөгөөд тайлан нь огт үүсээгүй
+    эсвэл одоогийн өгөгдлөөс цөөн хэлцэлтэй (хагас өдрийн) үед гарсан өдрүүд. Хоцорсон run-д өмнөх өдрийг ч нөхнө."""
+    window = window or int(os.environ.get("PENDING_WINDOW", 30))
+    out = []
+    for d in all_days()[-window:]:
+        if not day_complete(d):
+            continue
+        n = len(pd.read_excel(DATA_DIR / f"deals_{d}.xlsx", sheet_name="ALL"))
+        if report_is_provisional(d) or report_deal_count(d) != n:
+            out.append(d)
+    if os.environ.get("ALLOW_PARTIAL"):   # гараар "preview": хамгийн сүүлийн өдрийг ТҮР тайлангаар (хүлээгдэж буй эцсийн тайлангуудын дараа)
+        last = all_days()[-1:]
+        out += [d for d in last if d not in out]
+    return out
 
 
 def run_weekly_auto():
@@ -945,6 +1004,9 @@ def run_weekly_auto():
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "daily"
     arg = sys.argv[2].strip() if len(sys.argv) > 2 and sys.argv[2].strip() else None
+    if mode == "pending-days":     # workflow-д: эцсийн тайлан гаргах өдрүүд (хоосон бол юу ч гаргахгүй)
+        print(" ".join(pending_days()))
+        sys.exit(0)
     if mode == "daily":
         sys.exit(run_daily(arg))
     if mode == "weekly":
