@@ -22,6 +22,10 @@ on:
         description: "Өмнө илгээсэн ч Telegram руу дахин илгээх (туршилтад)"
         type: boolean
         default: false
+      preview:
+        description: "Арилжаа дуусаагүй байсан ч ТҮР тайлан гаргах (зөвхөн гараар, туршилтад; эцсийн тайлан биш)"
+        type: boolean
+        default: false
       agm:
         description: "Хурлын тов шалгах (2–4 сарын дүрмийг үл харгалзан, туршилтад)"
         type: boolean
@@ -49,6 +53,7 @@ env:
   FORCE_SEND: ${{ inputs.force }}
   AGM_FORCE: ${{ inputs.agm }}
   WEEK_OF: ${{ inputs.week_of }}
+  ALLOW_PARTIAL: ${{ inputs.preview && '1' || '' }}
 
 jobs:
   run:
@@ -72,12 +77,10 @@ jobs:
           fi
           echo "mode=$MODE" >> "$GITHUB_OUTPUT"
 
-          if [ "${{ github.event_name }}" = "schedule" ] && [ "$MODE" = "daily" ] && [ -f "reports/daily_${TODAY_UB}.txt" ]; then
-            echo "already_done=true" >> "$GITHUB_OUTPUT"
-            echo "Өнөөдрийн ($TODAY_UB) өдрийн тайлан аль хэдийн гарсан тул энэ давтан шалгалтыг алгасав."
-          else
-            echo "already_done=false" >> "$GITHUB_OUTPUT"
-          fi
+          # Өмнө нь "тайлангийн файл байвал алгасах" гэж түгждэг байсан нь арилжааны дундуур гарсан
+          # хагас өдрийн тайланг хэзээ ч шинэчлэхгүй болгодог байв. Одоо өдөр бүрийн төлөвийг
+          # 1.1 алхам (analyze.py pending-days) өгөгдөлтэй нь тулгаж шийднэ.
+          echo "already_done=false" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@v5
         if: steps.mode.outputs.already_done != 'true'
@@ -92,22 +95,19 @@ jobs:
         if: steps.mode.outputs.already_done != 'true'
         run: python collect_deals.py
 
-      - name: 1.1 Өнөөдрийн хэлцэл орсон эсэхийг шалгах
+      - name: 1.1 Эцсийн тайлан гаргах өдрүүдийг олох (арилжаа дууссан, тайлан нь байхгүй эсвэл хагас өгөгдлөөр хийгдсэн)
         id: check_today
         if: steps.mode.outputs.mode == 'daily' && steps.mode.outputs.already_done != 'true'
         run: |
-          TODAY="${{ steps.mode.outputs.today }}"
-          if [ "${{ github.event_name }}" != "schedule" ]; then
+          DAYS=$(python analyze.py pending-days)
+          if [ -n "$DAYS" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "target=" >> "$GITHUB_OUTPUT"
-          elif [ -f "data/deals_${TODAY}.xlsx" ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "target=$TODAY" >> "$GITHUB_OUTPUT"
-            echo "Өнөөдрийн ($TODAY) хэлцэл амжилттай татагдлаа."
+            echo "days=$DAYS" >> "$GITHUB_OUTPUT"
+            echo "Тайлан гаргах өдрүүд: $DAYS"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "target=" >> "$GITHUB_OUTPUT"
-            echo "Өнөөдрийн ($TODAY) хэлцэл API дээр хараахан ороогүй тул дараагийн хуваарьт дахин шалгана."
+            echo "days=" >> "$GITHUB_OUTPUT"
+            echo "Шинээр гаргах эцсийн тайлан алга (арилжаа дуусаагүй эсвэл тайлан нь өгөгдөлтэйгээ таарсан)."
           fi
 
       - name: Зурагт хэрэгтэй фонт суулгах
@@ -116,14 +116,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-liberation fonts-dejavu-core
 
-      - name: 2. Өдрийн шинжилгээ
+      - name: 2. Өдрийн шинжилгээ ба Telegram (өдөр бүрийг хуучнаас шинэ рүү, тухайн өдрийн огноотойгоор)
         if: steps.mode.outputs.mode == 'daily' && steps.check_today.outputs.ready == 'true'
-        run: python analyze.py daily ${{ steps.check_today.outputs.target }}
-
-      - name: 3. Өдрийн тайланг Telegram руу илгээх
-        if: steps.mode.outputs.mode == 'daily' && steps.check_today.outputs.ready == 'true'
-        continue-on-error: true
-        run: python send_telegram.py reports/latest_daily.txt
+        run: |
+          for d in ${{ steps.check_today.outputs.days }}; do
+            python analyze.py daily "$d"
+            python send_telegram.py reports/latest_daily.txt || true
+          done
 
       - name: 3.1 Хурлын тов шалгах (2–4 сард өдөр бүр; шинэ хурал гарвал Telegram-аар мэдэгдэнэ)
         if: steps.mode.outputs.mode == 'daily' && steps.check_today.outputs.ready == 'true'
